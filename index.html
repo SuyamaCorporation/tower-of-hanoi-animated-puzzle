@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ハノイの塔 アニメーション パズルゲーム</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300;400;700&display=swap');
+  body { font-family: 'Noto Sans JP', sans-serif; background: #0f172a; user-select: none; }
+  .disk { cursor: pointer; transition: filter 0.15s; border-radius: 4px; }
+  .disk:hover { filter: brightness(1.2); }
+  .disk.selected { filter: brightness(1.4) drop-shadow(0 0 8px gold); }
+  canvas { display: block; margin: 0 auto; }
+</style>
+</head>
+<body class="text-white min-h-screen">
+<div class="max-w-2xl mx-auto px-4 py-6">
+  <div class="text-center mb-5">
+    <h1 class="text-2xl font-bold text-yellow-300">🗼 ハノイの塔</h1>
+    <p class="text-gray-400 text-xs mt-1">全ディスクを右の柱に移動させよう</p>
+  </div>
+
+  <!-- Settings -->
+  <div class="flex gap-3 items-center justify-center mb-5 flex-wrap">
+    <div class="flex items-center gap-2 bg-gray-800 rounded-xl px-4 py-2">
+      <span class="text-gray-400 text-sm">ディスク枚数:</span>
+      <select id="disk-count" class="bg-gray-700 text-white rounded-lg px-2 py-1 text-sm" aria-label="ディスク枚数を選択">
+        <option value="2">2枚</option>
+        <option value="3" selected>3枚</option>
+        <option value="4">4枚</option>
+        <option value="5">5枚</option>
+        <option value="6">6枚</option>
+        <option value="7">7枚</option>
+        <option value="8">8枚</option>
+      </select>
+    </div>
+    <button id="btn-new-game" class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-xl text-sm font-medium transition-colors" aria-label="新しいゲームを開始">新しいゲーム</button>
+    <button id="btn-auto-solve" class="bg-orange-600 hover:bg-orange-500 text-white px-4 py-2 rounded-xl text-sm font-medium transition-colors" aria-label="自動解法を表示">🤖 自動解法</button>
+  </div>
+
+  <!-- Stats -->
+  <div class="grid grid-cols-3 gap-3 mb-4">
+    <div class="bg-gray-800 rounded-xl p-3 text-center">
+      <p class="text-gray-400 text-xs">手数</p>
+      <p id="move-count" class="text-2xl font-bold text-white">0</p>
+    </div>
+    <div class="bg-gray-800 rounded-xl p-3 text-center">
+      <p class="text-gray-400 text-xs">最小手数</p>
+      <p id="min-moves" class="text-2xl font-bold text-yellow-300">7</p>
+    </div>
+    <div class="bg-gray-800 rounded-xl p-3 text-center">
+      <p class="text-gray-400 text-xs">経過時間</p>
+      <p id="timer-display" class="text-2xl font-bold text-blue-300">0:00</p>
+    </div>
+  </div>
+
+  <!-- Canvas -->
+  <div class="bg-gray-900 rounded-2xl overflow-hidden mb-4">
+    <canvas id="hanoi-canvas" aria-label="ハノイの塔ゲームボード"></canvas>
+  </div>
+
+  <!-- Instructions -->
+  <div id="instruction" class="text-center text-sm text-gray-400 mb-4">
+    柱をクリックしてディスクを選択・移動してください
+  </div>
+
+  <!-- Records -->
+  <div class="bg-gray-800 rounded-2xl p-4">
+    <h3 class="font-bold text-purple-200 mb-3">🏆 クリアタイム記録</h3>
+    <div id="records-list" class="space-y-2"></div>
+    <div id="records-empty" class="text-gray-500 text-sm text-center py-2">まだ記録がありません</div>
+  </div>
+</div>
+
+<script>
+// Game state
+let numDisks = 3;
+let poles = [[], [], []];
+let selectedPole = null;
+let moves = 0;
+let timer = 0;
+let timerInterval = null;
+let gameActive = false;
+let autoSolving = false;
+let autoQueue = [];
+let autoInterval = null;
+let records = JSON.parse(localStorage.getItem('hanoi_records') || '{}');
+
+const canvas = document.getElementById('hanoi-canvas');
+const ctx = canvas.getContext('2d');
+
+const DISK_COLORS = [
+  '#ef4444','#f97316','#eab308','#22c55e',
+  '#3b82f6','#8b5cf6','#ec4899','#06b6d4'
+];
+
+function initGame() {
+  numDisks = parseInt(document.getElementById('disk-count').value);
+  poles = [Array.from({length: numDisks}, (_, i) => numDisks - i), [], []];
+  selectedPole = null;
+  moves = 0;
+  gameActive = false;
+  autoSolving = false;
+  clearInterval(autoInterval);
+  clearInterval(timerInterval);
+  timer = 0;
+  document.getElementById('move-count').textContent = '0';
+  document.getElementById('min-moves').textContent = Math.pow(2, numDisks) - 1;
+  document.getElementById('timer-display').textContent = '0:00';
+  document.getElementById('instruction').textContent = '柱をクリックしてディスクを選択・移動してください';
+  resizeCanvas();
+  draw();
+  renderRecords();
+}
+
+function resizeCanvas() {
+  const maxW = Math.min(window.innerWidth - 40, 640);
+  canvas.width = maxW;
+  canvas.height = Math.max(180, Math.min(280, maxW * 0.45));
+}
+
+window.addEventListener('resize', () => { resizeCanvas(); draw(); });
+
+function getPoleX(i) {
+  const W = canvas.width;
+  return W / 6 + (W / 3) * i;
+}
+
+function getDiskW(disk) {
+  const W = canvas.width;
+  const minW = 24, maxW = Math.min(W / 4, 120);
+  return minW + (disk - 1) * (maxW - minW) / Math.max(numDisks - 1, 1);
+}
+
+function draw() {
+  const W = canvas.width, H = canvas.height;
+  ctx.clearRect(0, 0, W, H);
+
+  // Background
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 0, W, H);
+
+  const diskH = Math.min(22, (H - 50) / (numDisks + 1));
+  const poleH = diskH * (numDisks + 1) + 10;
+  const baseY = H - 20;
+
+  // Base
+  ctx.fillStyle = '#475569';
+  ctx.beginPath();
+  ctx.roundRect(10, baseY - 8, W - 20, 8, 2);
+  ctx.fill();
+
+  // Poles
+  for (let i = 0; i < 3; i++) {
+    const px = getPoleX(i);
+    const isSelected = selectedPole === i;
+
+    ctx.fillStyle = isSelected ? '#fbbf24' : '#64748b';
+    ctx.beginPath();
+    ctx.roundRect(px - 4, baseY - poleH - 8, 8, poleH, 3);
+    ctx.fill();
+
+    // Pole label
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '12px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(['A', 'B', 'C'][i], px, baseY + 14);
+
+    // Disks
+    poles[i].forEach((disk, j) => {
+      const dw = getDiskW(disk);
+      const dx = px - dw / 2;
+      const dy = baseY - 8 - diskH * (j + 1);
+
+      const color = DISK_COLORS[(disk - 1) % DISK_COLORS.length];
+      const grad = ctx.createLinearGradient(dx, dy, dx, dy + diskH - 2);
+      grad.addColorStop(0, color);
+      grad.addColorStop(1, color + 'aa');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.roundRect(dx, dy, dw, diskH - 2, 4);
+      ctx.fill();
+
+      // Highlight top
+      ctx.fillStyle = 'rgba(255,255,255,0.2)';
+      ctx.beginPath();
+      ctx.roundRect(dx + 2, dy + 1, dw - 4, 4, 2);
+      ctx.fill();
+
+      // Number
+      if (dw > 30) {
+        ctx.fillStyle = 'rgba(0,0,0,0.6)';
+        ctx.font = `bold ${Math.min(11, diskH - 4)}px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.fillText(disk, px, dy + diskH / 2 + 3);
+      }
+    });
+
+    // Selected highlight
+    if (selectedPole === i && poles[i].length > 0) {
+      const topDisk = poles[i][poles[i].length - 1];
+      const dw = getDiskW(topDisk);
+      const dy = baseY - 8 - diskH * poles[i].length;
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(getPoleX(i) - dw / 2 - 2, dy - 2, dw + 4, diskH + 2, 5);
+      ctx.stroke();
+    }
+  }
+}
+
+function startTimer() {
+  if (timerInterval) return;
+  const startTime = Date.now() - timer * 1000;
+  timerInterval = setInterval(() => {
+    timer = Math.floor((Date.now() - startTime) / 1000);
+    const m = Math.floor(timer / 60), s = timer % 60;
+    document.getElementById('timer-display').textContent = `${m}:${s.toString().padStart(2,'0')}`;
+  }, 500);
+}
+
+function checkWin() {
+  if (poles[2].length === numDisks) {
+    clearInterval(timerInterval);
+    gameActive = false;
+    const minMoves = Math.pow(2, numDisks) - 1;
+    const isOptimal = moves <= minMoves;
+    document.getElementById('instruction').textContent =
+      `🎉 クリア！${moves}手 / ${timer}秒${isOptimal ? ' ⭐ 最小手数達成！' : ''}`;
+    saveRecord();
+    renderRecords();
+  }
+}
+
+function saveRecord() {
+  const key = `disk_${numDisks}`;
+  if (!records[key]) records[key] = [];
+  records[key].push({ moves, time: timer, date: new Date().toISOString() });
+  records[key].sort((a, b) => a.time - b.time);
+  if (records[key].length > 5) records[key].pop();
+  localStorage.setItem('hanoi_records', JSON.stringify(records));
+}
+
+function handlePoleClick(poleIdx) {
+  if (autoSolving) return;
+
+  if (!gameActive) { gameActive = true; startTimer(); }
+
+  if (selectedPole === null) {
+    if (poles[poleIdx].length > 0) {
+      selectedPole = poleIdx;
+      document.getElementById('instruction').textContent = `${['A','B','C'][poleIdx]}から移動: 置く柱をクリック`;
+    }
+  } else {
+    if (selectedPole === poleIdx) {
+      selectedPole = null;
+      document.getElementById('instruction').textContent = '柱をクリックしてディスクを選択・移動してください';
+    } else {
+      const fromPole = poles[selectedPole];
+      const toPole = poles[poleIdx];
+      const disk = fromPole[fromPole.length - 1];
+
+      if (toPole.length === 0 || toPole[toPole.length - 1] > disk) {
+        toPole.push(fromPole.pop());
+        moves++;
+        document.getElementById('move-count').textContent = moves;
+        selectedPole = null;
+        document.getElementById('instruction').textContent = '柱をクリックしてディスクを選択・移動してください';
+        draw();
+        checkWin();
+        return;
+      } else {
+        document.getElementById('instruction').textContent = '❌ 大きいディスクは小さいディスクの上に置けません';
+        selectedPole = null;
+      }
+    }
+  }
+  draw();
+}
+
+canvas.addEventListener('click', e => {
+  const rect = canvas.getBoundingClientRect();
+  const mx = (e.clientX - rect.left) * (canvas.width / rect.width);
+  const W = canvas.width;
+  const poleW = W / 3;
+  const poleIdx = Math.floor(mx / poleW);
+  if (poleIdx >= 0 && poleIdx < 3) handlePoleClick(poleIdx);
+});
+
+// Auto solve
+function solveHanoi(n, from, to, via, moves) {
+  if (n === 0) return;
+  solveHanoi(n - 1, from, via, to, moves);
+  moves.push([from, to]);
+  solveHanoi(n - 1, via, to, from, moves);
+}
+
+document.getElementById('btn-auto-solve').addEventListener('click', () => {
+  if (autoSolving) return;
+  initGame();
+  autoSolving = true;
+  const movesQueue = [];
+  solveHanoi(numDisks, 0, 2, 1, movesQueue);
+  let i = 0;
+  document.getElementById('instruction').textContent = '🤖 自動解法実行中...';
+
+  autoInterval = setInterval(() => {
+    if (i >= movesQueue.length) {
+      clearInterval(autoInterval);
+      autoSolving = false;
+      return;
+    }
+    const [from, to] = movesQueue[i];
+    poles[to].push(poles[from].pop());
+    moves++;
+    document.getElementById('move-count').textContent = moves;
+    draw();
+    if (poles[2].length === numDisks) {
+      document.getElementById('instruction').textContent = `🎉 自動解法完了！${moves}手`;
+    }
+    i++;
+  }, Math.max(100, 1000 / numDisks));
+});
+
+document.getElementById('btn-new-game').addEventListener('click', initGame);
+document.getElementById('disk-count').addEventListener('change', initGame);
+
+function renderRecords() {
+  const list = document.getElementById('records-list');
+  const empty = document.getElementById('records-empty');
+  list.innerHTML = '';
+
+  const allKeys = Object.keys(records).sort((a, b) => parseInt(a.split('_')[1]) - parseInt(b.split('_')[1]));
+  if (allKeys.length === 0) { empty.classList.remove('hidden'); return; }
+  empty.classList.add('hidden');
+
+  allKeys.forEach(key => {
+    const n = key.split('_')[1];
+    const best = records[key][0];
+    if (!best) return;
+    const m = Math.floor(best.time / 60), s = best.time % 60;
+    const minMoves = Math.pow(2, parseInt(n)) - 1;
+    const div = document.createElement('div');
+    div.className = 'flex justify-between text-sm bg-gray-700 rounded-lg px-3 py-2';
+    div.innerHTML = `
+      <span class="text-gray-300">${n}枚</span>
+      <span class="text-yellow-300">${best.moves}手 ${best.moves <= minMoves ? '⭐' : ''}</span>
+      <span class="text-blue-300">${m}:${s.toString().padStart(2,'0')}</span>
+    `;
+    list.appendChild(div);
+  });
+}
+
+initGame();
+</script>
+</body>
+</html>
